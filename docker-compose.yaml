@@ -1,0 +1,233 @@
+version: '3.8'
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.4
+    container_name: zookeeper
+    ports:
+      - "22181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    networks:
+      - kafka-network
+
+  kafka-0:
+    image: bitnamilegacy/kafka:3.7
+    container_name: kafka-0
+    restart: always
+    ports:
+      - "127.0.0.1:9092:9092"
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_BROKER_ID: 1
+      ALLOW_PLAINTEXT_LISTENER: yes
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:29092,EXTERNAL://:9092
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka-0:29092,EXTERNAL://127.0.0.1:9092
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: true
+    networks:
+      - kafka-network
+    volumes:
+      - kafka_0_data:/bitnami/kafka
+
+  kafka-1:
+    image: bitnamilegacy/kafka:3.7
+    container_name: kafka-1
+    restart: always
+    ports:
+      - "127.0.0.1:9093:9093"
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_BROKER_ID: 2
+      ALLOW_PLAINTEXT_LISTENER: yes
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:29093,EXTERNAL://:9093
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka-1:29093,EXTERNAL://127.0.0.1:9093
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: true
+    networks:
+      - kafka-network
+    volumes:
+      - kafka_1_data:/bitnami/kafka
+
+  kafka-2:
+    image: bitnamilegacy/kafka:3.7
+    container_name: kafka-2
+    restart: always
+    ports:
+      - "127.0.0.1:9094:9094"
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_BROKER_ID: 3
+      ALLOW_PLAINTEXT_LISTENER: yes
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:29094,EXTERNAL://:9094
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29094,EXTERNAL://127.0.0.1:9094
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: true
+    networks:
+      - kafka-network
+    volumes:
+      - kafka_2_data:/bitnami/kafka
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.0
+    container_name: kafka-ui
+    restart: always
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - kafka-0
+    environment:
+      KAFKA_CLUSTERS_0_NAME: zookeeper-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAP_SERVERS: kafka-0:29092,kafka-1:29093,kafka-2:29094
+    networks:
+      - kafka-network
+
+  schema-registry:
+    image: bitnamilegacy/schema-registry:7.6
+    container_name: schema-registry
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      - kafka-0
+      - kafka-1
+      - kafka-2
+    environment:
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_KAFKA_BROKERS: PLAINTEXT://kafka-0:29092,PLAINTEXT://kafka-1:29093,PLAINTEXT://kafka-2:29094
+    networks:
+      - kafka-network
+
+  kafka-connect:
+    build:
+      context: ./infrastructure/kafka-connect
+    container_name: kafka-connect
+    ports:
+      - "8083:8083"  # REST API Kafka Connect
+      - "9875:9875"
+      - "9876:9876"
+    depends_on:
+      - kafka-0
+      - kafka-1
+      - kafka-2
+      - schema-registry
+      - postgres
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: kafka-0:29092,kafka-1:29093,kafka-2:29094
+      CONNECT_REST_PORT: 8083
+      CONNECT_GROUP_ID: 'kafka-connect'
+      CONNECT_REST_ADVERTISED_HOST_NAME: kafka-connect
+
+      # Хранение конфигурации, смещений и статусов
+      CONNECT_CONFIG_STORAGE_TOPIC: 'connect-config-storage'
+      CONNECT_OFFSET_STORAGE_TOPIC: 'connect-offset-storage'
+      CONNECT_STATUS_STORAGE_TOPIC: 'connect-status-storage'
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 1
+
+      # Конвертеры
+      CONNECT_KEY_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_VALUE_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_INTERNAL_KEY_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_INTERNAL_VALUE_CONVERTER: "org.apache.kafka.connect.json.JsonConverter"
+      CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL: http://schema-registry:8081/
+      CONNECT_KEY_CONVERTER_SCHEMA_REGISTRY_URL: http://schema-registry:8081/
+
+      KAFKA_JMX_PORT: 9875
+      KAFKA_OPTS: "-javaagent:/opt/jmx_prometheus_javaagent-0.15.0.jar=9876:/opt/kafka-connect.yml"
+
+      # Пути к плагинам
+      CONNECT_PLUGIN_PATH: /usr/share/java,/etc/kafka-connect/jars
+    volumes:
+      - ./infrastructure/confluent-hub-components/:/etc/kafka-connect/jars
+    networks:
+      - kafka-network
+
+  postgres:
+    image: debezium/postgres:16
+    container_name: postgres
+    hostname: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: postgres-user
+      POSTGRES_PASSWORD: postgres-pw
+      POSTGRES_DB: shop
+    volumes:
+      - ./infrastructure/postgres/config/custom-config.conf:/etc/postgresql/postgresql.conf
+      - ./infrastructure/postgres/script/init.sql:/docker-entrypoint-initdb.d/init.sql
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    networks:
+      - kafka-network
+
+  prometheus:
+    image: prom/prometheus:v2.30.3
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infrastructure/prometheus:/etc/prometheus
+    command: --web.enable-lifecycle --config.file=/etc/prometheus/prometheus.yml
+    links:
+      - kafka-connect
+    networks:
+      - kafka-network
+
+  grafana:
+    build:
+      context: ./infrastructure/grafana
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    networks:
+      - kafka-network
+
+  connect-init:
+    image: curlimages/curl:8.5.0
+    depends_on:
+      - kafka-connect
+    entrypoint: >
+      sh -c '
+      echo -e "\n-------------- Ожидаем запуск Kafka Connect... --------------";
+      until curl -f http://kafka-connect:8083/connectors; do
+        sleep 5;
+      done;
+      echo -e "\n------------------- Запущен Kafka Connect! -------------------";
+      echo -e "\n------------ Инициализируем коннектор postgres... ------------";
+      curl -X PUT http://kafka-connect:8083/connectors/pg-connector/config \
+        -H "Content-Type: application/json" \
+        -d @/config/connector-init.json;
+      echo -e "\n--------------------------- Готово! --------------------------";
+      '
+    volumes:
+      - ./infrastructure/kafka-connect/script:/config
+    networks:
+      - kafka-network
+
+  # Закомментить при локальном прогоне
+  app:
+    build: .
+    depends_on:
+      - connect-init
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka-0:29092,kafka-1:29093,kafka-2:29094"
+    networks:
+      - kafka-network
+
+
+
+volumes:
+  kafka_0_data:
+  kafka_1_data:
+  kafka_2_data:
+
+
+networks:
+  kafka-network:
+    name: custom_network
